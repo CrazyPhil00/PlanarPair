@@ -32,7 +32,13 @@ typedef struct {
 extern volatile USBAudio_Status_t g_usb_audio;
 
 /**
- * @brief Initialize MAX98357A SAI2_A (24-bit/48 kHz) and USB-C UAC1 Audio DAC, then loop.
+ * @brief Non-blocking init: configures USB_OTG_FS UAC1 24-bit/48 kHz DAC so it can
+ *        coexist with Bluetooth and automatically take over AudioOut when connected.
+ */
+void USBAudio_Init(void);
+
+/**
+ * @brief Standalone loop (USB-C DAC only, without Bluetooth).
  */
 void USBAudio_Run(void);
 

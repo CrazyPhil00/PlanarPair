@@ -13,6 +13,7 @@
 #include "main.h"
 #include "if310_test.h"
 #include "audio_out.h"
+#include "usb_audio.h"
 #include "bt_a2dp_app.h"
 
 #include "btstack_chipset_bcm.h"
@@ -244,6 +245,10 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
 {
     UNUSED(context);
 
+    if (AudioOut_GetSource() != AUDIO_SRC_BT) {
+        return;
+    }
+
     if ((num_samples <= 0) || (num_samples > 128)) {
         return;
     }
@@ -273,10 +278,27 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
     }
 }
 
+static AudioSource_t s_last_seen_source = AUDIO_SRC_BT;
+
 static void heartbeat_handler(btstack_timer_source_t *ts)
 {
     g_bt_status.heartbeat++;
-    btstack_run_loop_set_timer(ts, 500U);
+
+    /* If USB-C just disconnected and handed AudioOut back to BT, restore amp state */
+    AudioSource_t cur_src = AudioOut_GetSource();
+    if ((s_last_seen_source == AUDIO_SRC_USB) && (cur_src == AUDIO_SRC_BT)) {
+        if (g_bt_status.streaming) {
+            AudioOut_Clear();
+            resampler_src_rate = 0U;
+            btstack_sbc_decoder_init(&sbc_decoder_state, SBC_MODE_STANDARD, &handle_pcm_data, NULL);
+            AudioOut_SetAmpEnable(1U);
+        } else {
+            AudioOut_SetAmpEnable(0U);
+        }
+    }
+    s_last_seen_source = cur_src;
+
+    btstack_run_loop_set_timer(ts, 100U);
     btstack_run_loop_add_timer(ts);
 }
 
@@ -356,27 +378,35 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         case A2DP_SUBEVENT_STREAM_STARTED:
             g_bt_status.streaming = 1U;
-            AudioOut_Clear();
             resampler_src_rate = 0U;
             btstack_sbc_decoder_init(&sbc_decoder_state, SBC_MODE_STANDARD, &handle_pcm_data, NULL);
-            AudioOut_SetAmpEnable(1U);
+            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
+                AudioOut_Clear();
+                AudioOut_SetAmpEnable(1U);
+            }
             break;
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
             g_bt_status.streaming = 0U;
-            AudioOut_SetAmpEnable(0U);
-            AudioOut_Clear();
+            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
+                AudioOut_SetAmpEnable(0U);
+                AudioOut_Clear();
+            }
             break;
         case A2DP_SUBEVENT_STREAM_RELEASED:
             g_bt_status.streaming = 0U;
-            AudioOut_SetAmpEnable(0U);
-            AudioOut_Clear();
+            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
+                AudioOut_SetAmpEnable(0U);
+                AudioOut_Clear();
+            }
             break;
         case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
             g_bt_status.connected = 0U;
             g_bt_status.streaming = 0U;
             g_bt_status.a2dp_cid  = 0U;
-            AudioOut_SetAmpEnable(0U);
-            AudioOut_Clear();
+            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
+                AudioOut_SetAmpEnable(0U);
+                AudioOut_Clear();
+            }
             break;
         default:
             break;
@@ -389,6 +419,11 @@ static void a2dp_sink_media_handler(uint8_t local_seid, uint8_t *packet, uint16_
 
     g_bt_status.media_packets_rx++;
     g_bt_status.media_bytes_rx += size;
+
+    /* Yield audio output cleanly while USB-C host is connected */
+    if (AudioOut_GetSource() != AUDIO_SRC_BT) {
+        return;
+    }
 
     /* Parse RTP header (12 bytes + CSRC + optional extension) + 1-byte SBC payload header */
     if (size < 14U) {
@@ -421,8 +456,13 @@ void BT_A2DP_Run(void)
 {
     memset((void *)&g_bt_status, 0, sizeof(g_bt_status));
 
-    /* 0. Initialize MAX98357A SAI2_A DMA audio output (kept in shutdown until stream starts) */
+    /* 0. Initialize 24-bit/48 kHz MAX98357A SAI2_A DMA + background USB-C UAC1 DAC.
+     *    Default source is Bluetooth; USB-C automatically takes over on connect and
+     *    hands back to Bluetooth on disconnect. */
     (void)AudioOut_Init();
+    AudioOut_SetSource(AUDIO_SRC_BT);
+    s_last_seen_source = AUDIO_SRC_BT;
+    USBAudio_Init();
 
     /* 1. Initialize BTstack core & embedded run loop */
     btstack_memory_init();

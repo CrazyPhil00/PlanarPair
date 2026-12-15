@@ -105,6 +105,10 @@ void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef *hsai)
 
 HAL_StatusTypeDef AudioOut_Init(void)
 {
+    if (g_audio_out.initialized) {
+        return HAL_OK;
+    }
+
     memset((void *)&g_audio_out, 0, sizeof(g_audio_out));
     memset(s_ring_buf, 0, sizeof(s_ring_buf));
     memset(s_dma_buf, 0, sizeof(s_dma_buf));
@@ -184,6 +188,25 @@ void AudioOut_SetVolumeQ15(uint16_t vol_q15)
 uint32_t AudioOut_GetRingLevel(void)
 {
     return ring_available();
+}
+
+void AudioOut_SetSource(AudioSource_t src)
+{
+    if (g_audio_out.active_source == (uint8_t)src) {
+        return;
+    }
+    AudioOut_Clear();
+    g_audio_out.active_source = (uint8_t)src;
+    if (src == AUDIO_SRC_BT) {
+        /* Restore default BT volume (-6 dB) and unmute when returning from USB */
+        g_audio_out.muted      = 0U;
+        g_audio_out.volume_q15 = 16384U;
+    }
+}
+
+AudioSource_t AudioOut_GetSource(void)
+{
+    return (AudioSource_t)g_audio_out.active_source;
 }
 
 void AudioOut_Clear(void)

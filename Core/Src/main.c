@@ -33,8 +33,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* 1 = USB-C 24-bit/48 kHz Lossless Audio DAC, 0 = Bluetooth A2DP Sink */
-#define USE_USB_AUDIO_MODE 1
+/* Dual-mode: defaults to Bluetooth A2DP, auto-switches to USB-C 24-bit/48 kHz DAC on USB connect */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -117,11 +116,7 @@ int main(void)
   MX_USART3_UART_Init();
   MX_USB_OTG_FS_PCD_Init();
   /* USER CODE BEGIN 2 */
-#if USE_USB_AUDIO_MODE
-  USBAudio_Run();
-#else
   BT_A2DP_Run();
-#endif
   /* USER CODE END 2 */
 
   /* Infinite loop */

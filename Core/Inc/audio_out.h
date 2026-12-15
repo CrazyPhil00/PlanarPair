@@ -19,8 +19,15 @@ extern DMA_HandleTypeDef hdma_sai2_a;
 #define AUDIO_RING_FRAMES       2048U   /* 42.67 ms at 48 kHz (16 KB RAM) */
 #define AUDIO_TARGET_FRAMES     1024U   /* 50% fill target for USB async feedback */
 
+typedef enum {
+    AUDIO_SRC_NONE = 0,
+    AUDIO_SRC_BT   = 1,
+    AUDIO_SRC_USB  = 2
+} AudioSource_t;
+
 typedef struct {
     uint8_t  initialized;
+    uint8_t  active_source;     /* AudioSource_t: 1 = Bluetooth, 2 = USB-C */
     uint8_t  amp_enabled;
     uint8_t  playing;
     uint8_t  muted;
@@ -66,6 +73,12 @@ void AudioOut_WriteFrames24(const uint8_t *pcm24_packed, uint32_t num_frames);
  * @brief Current ring buffer fill level in stereo frames (for USB async feedback).
  */
 uint32_t AudioOut_GetRingLevel(void);
+
+/**
+ * @brief Switch active audio source (BT vs USB) and reset ring buffer cleanly.
+ */
+void AudioOut_SetSource(AudioSource_t src);
+AudioSource_t AudioOut_GetSource(void);
 
 /**
  * @brief Reset ring buffer (e.g. on stream stop/suspend).

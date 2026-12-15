@@ -318,8 +318,11 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
     g_usb_audio.reset_cnt++;
     g_usb_audio.configured = 0U;
     g_usb_audio.streaming  = 0U;
-    AudioOut_SetAmpEnable(0U);
-    AudioOut_Clear();
+
+    if (AudioOut_GetSource() == AUDIO_SRC_USB) {
+        AudioOut_SetAmpEnable(0U);
+        AudioOut_SetSource(AUDIO_SRC_BT);
+    }
 
     HAL_PCD_EP_Open(hpcd, 0x00U, UAC_EP0_MPS, EP_TYPE_CTRL);
     HAL_PCD_EP_Open(hpcd, 0x80U, UAC_EP0_MPS, EP_TYPE_CTRL);
@@ -327,10 +330,20 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
 
 void HAL_PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
 {
-    UNUSED(hpcd);
-    g_usb_audio.streaming = 0U;
-    AudioOut_SetAmpEnable(0U);
-    AudioOut_Clear();
+    /* USB host suspended or cable unplugged (3 ms idle) -> fall back to Bluetooth */
+    if (g_usb_audio.streaming) {
+        HAL_PCD_EP_Close(hpcd, UAC_EP_AUDIO_OUT);
+        HAL_PCD_EP_Close(hpcd, UAC_EP_FEEDBACK_IN);
+    }
+    s_config_val           = 0U;
+    s_alt_as               = 0U;
+    g_usb_audio.configured = 0U;
+    g_usb_audio.streaming  = 0U;
+
+    if (AudioOut_GetSource() == AUDIO_SRC_USB) {
+        AudioOut_SetAmpEnable(0U);
+        AudioOut_SetSource(AUDIO_SRC_BT);
+    }
 }
 
 void HAL_PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
@@ -390,6 +403,16 @@ void HAL_PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
             case USB_REQ_SET_CONFIG:
                 s_config_val = (uint8_t)(wValue & 0xFFU);
                 g_usb_audio.configured = (s_config_val != 0U) ? 1U : 0U;
+                if (g_usb_audio.configured) {
+                    /* USB host enumerated -> switch active audio source to USB-C */
+                    AudioOut_SetSource(AUDIO_SRC_USB);
+                    apply_uac_volume(g_usb_audio.volume_db_x256);
+                    AudioOut_SetMute(g_usb_audio.muted);
+                    AudioOut_SetAmpEnable(0U);
+                } else if (AudioOut_GetSource() == AUDIO_SRC_USB) {
+                    AudioOut_SetAmpEnable(0U);
+                    AudioOut_SetSource(AUDIO_SRC_BT);
+                }
                 ep0_send_zlp(hpcd);
                 return;
 
@@ -512,7 +535,7 @@ void HAL_PCD_DataOutStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
         g_usb_audio.iso_bytes_rx += rx_bytes;
 
         uint32_t frames = rx_bytes / 6U; /* 2 channels * 3 bytes/sample (24-bit) */
-        if (frames > 0U) {
+        if ((frames > 0U) && (AudioOut_GetSource() == AUDIO_SRC_USB)) {
             AudioOut_WriteFrames24(s_iso_out_buf, frames);
         }
 
@@ -537,26 +560,31 @@ void HAL_PCD_ISOINIncompleteCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
     }
 }
 
-void USBAudio_Run(void)
+void USBAudio_Init(void)
 {
     memset((void *)&g_usb_audio, 0, sizeof(g_usb_audio));
     g_usb_audio.volume_db_x256 = (int16_t)(-6 * 256); /* Start at -6 dB */
 
-    /* 1. Initialize 24-bit / 48 kHz SAI2_A DMA audio output to MAX98357A */
+    /* Ensure 24-bit / 48 kHz SAI2_A DMA audio output is initialized */
     (void)AudioOut_Init();
-    apply_uac_volume(g_usb_audio.volume_db_x256);
 
-    /* 2. Configure USB_OTG_FS packet FIFOs (320 words total on STM32L476) */
+    /* Configure USB_OTG_FS packet FIFOs (320 words total on STM32L476) */
     HAL_PCDEx_SetRxFiFo(&hpcd_USB_OTG_FS, 0xA0U);      /* 160 words = 640 B */
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 0U, 0x40U);  /* 64 words  = 256 B (EP0) */
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 1U, 0x20U);  /* 32 words  = 128 B (EP1 feedback) */
 
-    /* 3. Enable OTG_FS IRQ and attach USB device pull-up */
+    /* Enable OTG_FS IRQ and attach USB device pull-up */
     HAL_NVIC_SetPriority(OTG_FS_IRQn, 1U, 0U);
     HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
     HAL_PCD_Start(&hpcd_USB_OTG_FS);
+}
 
-    /* 4. Main heartbeat loop (all audio runs cleanly via USB + SAI2 DMA IRQs) */
+void USBAudio_Run(void)
+{
+    USBAudio_Init();
+    AudioOut_SetSource(AUDIO_SRC_USB);
+    apply_uac_volume(g_usb_audio.volume_db_x256);
+
     while (1) {
         g_usb_audio.heartbeat++;
         HAL_Delay(500U);
