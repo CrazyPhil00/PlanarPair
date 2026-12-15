@@ -1,0 +1,26 @@
+#ifndef BTSTACK_CONFIG_H
+#define BTSTACK_CONFIG_H
+
+/* Port related features */
+#define HAVE_EMBEDDED_TIME_MS
+
+/* BTstack features */
+#define ENABLE_AIROC_DOWNLOAD_MODE
+#define ENABLE_CLASSIC
+#define ENABLE_LOG_ERROR
+
+/* Buffer & pool sizes (lean Classic A2DP Sink config for STM32L476 96 KB RAM) */
+#define HCI_ACL_PAYLOAD_SIZE (1691 + 4)
+#define MAX_NR_AVDTP_CONNECTIONS 1
+#define MAX_NR_AVDTP_STREAM_ENDPOINTS 1
+#define MAX_NR_AVRCP_CONNECTIONS 2
+#define MAX_NR_BTSTACK_LINK_KEY_DB_MEMORY_ENTRIES 4
+#define MAX_NR_HCI_CONNECTIONS 2
+#define MAX_NR_L2CAP_CHANNELS 4
+#define MAX_NR_L2CAP_SERVICES 3
+#define MAX_NR_SERVICE_RECORD_ITEMS 4
+
+/* Link key storage */
+#define NVM_NUM_LINK_KEYS 4
+
+#endif /* BTSTACK_CONFIG_H */

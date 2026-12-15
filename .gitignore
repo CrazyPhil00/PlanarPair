@@ -1,0 +1,17 @@
+# Build outputs & IDE
+build/
+.idea/
+MXTmpFiles/
+*.su
+*.o
+*.obj
+*.d
+*.elf
+*.map
+*.bin
+*.hex
+
+# OS / Google Drive metadata
+desktop.ini
+Thumbs.db
+.DS_Store
