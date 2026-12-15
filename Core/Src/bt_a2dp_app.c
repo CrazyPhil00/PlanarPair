@@ -262,20 +262,24 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
         stereo_in = stereo_tmp_buf;
     }
 
-    if (sample_rate == 48000) {
-        AudioOut_WriteFrames(stereo_in, (uint32_t)num_samples);
-        g_bt_status.pcm_frames_decoded += (uint32_t)num_samples;
-    } else {
-        if ((uint32_t)sample_rate != resampler_src_rate) {
-            resampler_src_rate = (uint32_t)sample_rate;
-            btstack_resample_init(&audio_resampler, 2);
-            uint32_t factor = (uint32_t)(((uint64_t)sample_rate << 16) / 48000U);
-            btstack_resample_set_factor(&audio_resampler, factor);
-        }
-        uint16_t out_frames = btstack_resample_block(&audio_resampler, stereo_in, (uint32_t)num_samples, resample_out_buf);
-        AudioOut_WriteFrames(resample_out_buf, out_frames);
-        g_bt_status.pcm_frames_decoded += out_frames;
+    /* Resample (44.1 -> 48 kHz or 48 -> 48 kHz) with gentle ring-level drift tracking
+     * around AUDIO_BT_TARGET_FRAMES (~53 ms cushion) so clock mismatch never underruns. */
+    if ((uint32_t)sample_rate != resampler_src_rate) {
+        resampler_src_rate = (uint32_t)sample_rate;
+        btstack_resample_init(&audio_resampler, 2);
     }
+
+    uint32_t base_factor = (uint32_t)(((uint64_t)sample_rate << 16) / 48000U);
+    int32_t  level_err   = (int32_t)AudioOut_GetRingLevel() - (int32_t)AUDIO_BT_TARGET_FRAMES;
+    /* If buffer > target, speed up input step slightly (fewer output samples); clamp +/-0.15% (+/-100) */
+    int32_t  adj = level_err / 16;
+    if (adj > 100)  { adj = 100; }
+    if (adj < -100) { adj = -100; }
+    btstack_resample_set_factor(&audio_resampler, (uint32_t)((int32_t)base_factor + adj));
+
+    uint16_t out_frames = btstack_resample_block(&audio_resampler, stereo_in, (uint32_t)num_samples, resample_out_buf);
+    AudioOut_WriteFrames(resample_out_buf, out_frames);
+    g_bt_status.pcm_frames_decoded += out_frames;
 }
 
 static AudioSource_t s_last_seen_source = AUDIO_SRC_BT;

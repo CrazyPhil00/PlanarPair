@@ -16,8 +16,9 @@ extern "C" {
 
 extern DMA_HandleTypeDef hdma_sai2_a;
 
-#define AUDIO_RING_FRAMES       2048U   /* 42.67 ms at 48 kHz (16 KB RAM) */
-#define AUDIO_TARGET_FRAMES     1024U   /* 50% fill target for USB async feedback */
+#define AUDIO_RING_FRAMES       4096U   /* 85.33 ms at 48 kHz (32 KB RAM) */
+#define AUDIO_TARGET_FRAMES     1024U   /* 21.3 ms target fill for USB async feedback */
+#define AUDIO_BT_TARGET_FRAMES  2560U   /* 53.3 ms target fill for BT jitter cushion */
 
 typedef enum {
     AUDIO_SRC_NONE = 0,

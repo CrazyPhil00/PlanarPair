@@ -14,8 +14,9 @@ extern SAI_HandleTypeDef hsai_BlockA2;
 DMA_HandleTypeDef hdma_sai2_a;
 volatile AudioOut_Status_t g_audio_out;
 
-#define AUDIO_RING_MASK         (AUDIO_RING_FRAMES - 1U)
-#define AUDIO_PREBUFFER_FRAMES  768U    /* 16 ms pre-buffer before unmuting */
+#define AUDIO_RING_MASK           (AUDIO_RING_FRAMES - 1U)
+#define AUDIO_USB_PREBUF_FRAMES   768U    /* 16 ms pre-buffer for low-latency USB-C */
+#define AUDIO_BT_PREBUF_FRAMES    2560U   /* 53 ms pre-buffer to absorb BT RF retries */
 
 /* Circular DMA buffer: 256 stereo frames total (128 frames = 2.67 ms per half-buffer IRQ) */
 #define AUDIO_DMA_HALF_FRAMES   128U
@@ -51,7 +52,10 @@ static void fill_dma_half(int32_t *dst, uint32_t frames)
     g_audio_out.ring_level_frames = (uint16_t)((avail > 0xFFFFU) ? 0xFFFFU : avail);
 
     if (!g_audio_out.playing) {
-        if (avail >= AUDIO_PREBUFFER_FRAMES) {
+        uint32_t prebuf = (g_audio_out.active_source == (uint8_t)AUDIO_SRC_BT)
+                              ? AUDIO_BT_PREBUF_FRAMES
+                              : AUDIO_USB_PREBUF_FRAMES;
+        if (avail >= prebuf) {
             g_audio_out.playing = 1U;
         } else {
             memset(dst, 0, frames * 2U * sizeof(int32_t));
