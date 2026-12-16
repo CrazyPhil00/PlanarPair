@@ -12,6 +12,7 @@
 #include "stm32l4xx_hal.h"
 #include "main.h"
 #include "if310_test.h"
+#include "if310_offload_probe.h"
 #include "audio_out.h"
 #include "usb_audio.h"
 #include "bt_a2dp_app.h"
@@ -499,6 +500,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 gap_local_bd_addr(local_addr);
                 memcpy((void *)g_bt_status.local_bd_addr, local_addr, 6U);
                 g_bt_status.patchram_done = 1U;
+                IF310_OffloadProbe_Start();
             }
             break;
         }
@@ -706,9 +708,10 @@ void BT_A2DP_Run(void)
     /* Disable fragile 3 Mbps 8-DPSK (3-DHx); keep robust 2 Mbps DQPSK + 1 Mbps GFSK */
     hci_enable_acl_packet_types(ACL_PACKET_TYPES_BR | ACL_PACKET_TYPES_EDR2);
 
-    /* 3. Register HCI event handler */
+    /* 3. Register HCI event handler + automated VSC/offload probe */
     hci_event_callback_registration.callback = &hci_packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);
+    IF310_OffloadProbe_Init();
 
     /* 4. Initialize L2CAP, SDP, and A2DP Sink */
     l2cap_init();

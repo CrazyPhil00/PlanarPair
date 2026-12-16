@@ -73,6 +73,7 @@ set_source_files_properties(
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     Core/Src/if310_test.c
+    Core/Src/if310_offload_probe.c
     Core/Src/audio_out.c
     Core/Src/usb_audio.c
     Core/Src/bt_a2dp_app.c
