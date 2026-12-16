@@ -13,6 +13,7 @@
 #include "main.h"
 #include "if310_test.h"
 #include "if310_offload_probe.h"
+#include "if310_bis_test.h"
 #include "audio_out.h"
 #include "usb_audio.h"
 #include "bt_a2dp_app.h"
@@ -708,10 +709,11 @@ void BT_A2DP_Run(void)
     /* Disable fragile 3 Mbps 8-DPSK (3-DHx); keep robust 2 Mbps DQPSK + 1 Mbps GFSK */
     hci_enable_acl_packet_types(ACL_PACKET_TYPES_BR | ACL_PACKET_TYPES_EDR2);
 
-    /* 3. Register HCI event handler + automated VSC/offload probe */
+    /* 3. Register HCI event handler + automated VSC/offload probe + BIS/TDM1 test */
     hci_event_callback_registration.callback = &hci_packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);
     IF310_OffloadProbe_Init();
+    IF310_BisTest_Init();
 
     /* 4. Initialize L2CAP, SDP, and A2DP Sink */
     l2cap_init();

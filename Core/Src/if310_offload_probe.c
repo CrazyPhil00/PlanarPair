@@ -7,6 +7,7 @@
 #define BTSTACK_FILE__ "if310_offload_probe.c"
 
 #include "if310_offload_probe.h"
+#include "if310_bis_test.h"
 #include "btstack_event.h"
 #include "btstack_run_loop.h"
 #include "hci.h"
@@ -114,6 +115,7 @@ static void probe_send_next(void)
     uint8_t idx = g_if310_probe.current_index;
     if (idx >= IF310_PROBE_MAX_CMDS) {
         g_if310_probe.done = 1U;
+        IF310_BisTest_Start();
         return;
     }
 
