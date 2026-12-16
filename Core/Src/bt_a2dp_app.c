@@ -24,6 +24,7 @@
 #include "btstack_run_loop_embedded.h"
 #include "gap.h"
 #include "hci.h"
+#include "hci_cmd.h"
 #include "l2cap.h"
 #include "classic/a2dp_sink.h"
 #include "classic/avdtp.h"
@@ -40,6 +41,9 @@
 #include "hci_transport_h4.h"
 
 extern UART_HandleTypeDef huart3;
+
+DMA_HandleTypeDef hdma_usart3_tx;
+DMA_HandleTypeDef hdma_usart3_rx;
 
 volatile BT_A2DP_Status_t g_bt_status;
 
@@ -151,10 +155,48 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     }
 }
 
+static void if310_init_uart_dma(void)
+{
+    __HAL_RCC_DMA1_CLK_ENABLE();
+
+    /* DMA1_Channel2, Request 2 = USART3_TX on STM32L476 */
+    hdma_usart3_tx.Instance                 = DMA1_Channel2;
+    hdma_usart3_tx.Init.Request             = DMA_REQUEST_2;
+    hdma_usart3_tx.Init.Direction           = DMA_MEMORY_TO_PERIPH;
+    hdma_usart3_tx.Init.PeriphInc           = DMA_PINC_DISABLE;
+    hdma_usart3_tx.Init.MemInc              = DMA_MINC_ENABLE;
+    hdma_usart3_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+    hdma_usart3_tx.Init.MemDataAlignment    = DMA_MDATAALIGN_BYTE;
+    hdma_usart3_tx.Init.Mode                = DMA_NORMAL;
+    hdma_usart3_tx.Init.Priority            = DMA_PRIORITY_MEDIUM;
+    (void)HAL_DMA_Init(&hdma_usart3_tx);
+    __HAL_LINKDMA(&huart3, hdmatx, hdma_usart3_tx);
+
+    /* DMA1_Channel3, Request 2 = USART3_RX on STM32L476 */
+    hdma_usart3_rx.Instance                 = DMA1_Channel3;
+    hdma_usart3_rx.Init.Request             = DMA_REQUEST_2;
+    hdma_usart3_rx.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+    hdma_usart3_rx.Init.PeriphInc           = DMA_PINC_DISABLE;
+    hdma_usart3_rx.Init.MemInc              = DMA_MINC_ENABLE;
+    hdma_usart3_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+    hdma_usart3_rx.Init.MemDataAlignment    = DMA_MDATAALIGN_BYTE;
+    hdma_usart3_rx.Init.Mode                = DMA_NORMAL;
+    hdma_usart3_rx.Init.Priority            = DMA_PRIORITY_HIGH;
+    (void)HAL_DMA_Init(&hdma_usart3_rx);
+    __HAL_LINKDMA(&huart3, hdmarx, hdma_usart3_rx);
+
+    HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 1U, 0U);
+    HAL_NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+    HAL_NVIC_SetPriority(DMA1_Channel3_IRQn, 1U, 0U);
+    HAL_NVIC_EnableIRQ(DMA1_Channel3_IRQn);
+    g_bt_status.uart_dma_enabled = 1U;
+}
+
 void hal_uart_dma_init(void)
 {
     HAL_NVIC_SetPriority(USART3_IRQn, 1U, 0U);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
+    if310_init_uart_dma();
     g_bt_status.current_baudrate = huart3.Init.BaudRate;
     bluetooth_power_cycle();
 }
@@ -194,12 +236,12 @@ int hal_uart_dma_set_baud(uint32_t baud)
 
 void hal_uart_dma_send_block(const uint8_t *data, uint16_t size)
 {
-    (void)HAL_UART_Transmit_IT(&huart3, (uint8_t *)data, size);
+    (void)HAL_UART_Transmit_DMA(&huart3, (uint8_t *)data, size);
 }
 
 void hal_uart_dma_receive_block(uint8_t *data, uint16_t size)
 {
-    (void)HAL_UART_Receive_IT(&huart3, data, size);
+    (void)HAL_UART_Receive_DMA(&huart3, data, size);
 }
 
 /* ============================================================================
@@ -231,8 +273,27 @@ static const uint8_t media_sbc_codec_capabilities[] = {
     53
 };
 
+/* Cypress/Infineon Set_Transmit_Power VSC (0xFC26): uint16 handle, int8 power_dbm */
+static const hci_cmd_t hci_ifx_set_tx_power_fc26 = {
+    0xFC26U, "H1"
+};
+
 static btstack_packet_callback_registration_t hci_event_callback_registration;
 static btstack_timer_source_t heartbeat_timer;
+static btstack_timer_source_t sbc_decode_timer;
+
+/* 32 KB compressed-SBC jitter buffer in dedicated SRAM2 (0x10000000):
+ * At 328 kbps (~41 KB/s), 32 KB holds ~780 ms total; 12 KB target = ~300 ms dropout cushion! */
+#define SBC_RING_SIZE           32768U
+#define SBC_RING_MASK           (SBC_RING_SIZE - 1U)
+#define SBC_PREBUF_BYTES        12288U  /* ~300 ms pre-buffer */
+#define SBC_PCM_HIGH_WATER      2800U   /* ~58 ms in PCM ring */
+
+static uint8_t  s_sbc_ring[SBC_RING_SIZE] __attribute__((section(".sram2")));
+static uint32_t s_sbc_wr     = 0U;
+static uint32_t s_sbc_rd     = 0U;
+static uint8_t  s_sbc_primed = 0U;
+static uint8_t  s_sbc_chunk[256];
 
 /* SBC decoder + 44.1->48 kHz resampler state */
 static btstack_sbc_decoder_state_t sbc_decoder_state;
@@ -240,6 +301,36 @@ static btstack_resample_t          audio_resampler;
 static uint32_t                    resampler_src_rate = 0U;
 static int16_t                     stereo_tmp_buf[128U * 2U];
 static int16_t                     resample_out_buf[160U * 2U];
+
+static inline uint32_t sbc_ring_avail(void)
+{
+    return (s_sbc_wr - s_sbc_rd);
+}
+
+static void sbc_ring_clear(void)
+{
+    s_sbc_rd     = s_sbc_wr;
+    s_sbc_primed = 0U;
+    g_bt_status.sbc_buf_bytes = 0U;
+}
+
+static void sbc_ring_write(const uint8_t *data, uint32_t len)
+{
+    uint32_t free_bytes = SBC_RING_SIZE - (s_sbc_wr - s_sbc_rd);
+    if (len > free_bytes) {
+        g_bt_status.sbc_buf_overruns++;
+        /* Drop oldest data to make room for newest packet */
+        uint32_t drop = len - free_bytes;
+        s_sbc_rd += drop;
+    }
+    uint32_t wr = s_sbc_wr;
+    for (uint32_t i = 0U; i < len; i++) {
+        s_sbc_ring[wr & SBC_RING_MASK] = data[i];
+        wr++;
+    }
+    s_sbc_wr = wr;
+    g_bt_status.sbc_buf_bytes = (uint16_t)sbc_ring_avail();
+}
 
 static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, int sample_rate, void *context)
 {
@@ -262,17 +353,17 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
         stereo_in = stereo_tmp_buf;
     }
 
-    /* Resample (44.1 -> 48 kHz or 48 -> 48 kHz) with gentle ring-level drift tracking
-     * around AUDIO_BT_TARGET_FRAMES (~53 ms cushion) so clock mismatch never underruns. */
+    /* Resample (44.1 -> 48 kHz or 48 -> 48 kHz) with gentle drift tracking centered
+     * on SBC_PREBUF_BYTES (~300 ms in SRAM2) so clock mismatch never empties/overflows. */
     if ((uint32_t)sample_rate != resampler_src_rate) {
         resampler_src_rate = (uint32_t)sample_rate;
         btstack_resample_init(&audio_resampler, 2);
     }
 
     uint32_t base_factor = (uint32_t)(((uint64_t)sample_rate << 16) / 48000U);
-    int32_t  level_err   = (int32_t)AudioOut_GetRingLevel() - (int32_t)AUDIO_BT_TARGET_FRAMES;
-    /* If buffer > target, speed up input step slightly (fewer output samples); clamp +/-0.15% (+/-100) */
-    int32_t  adj = level_err / 16;
+    int32_t  level_err   = (int32_t)sbc_ring_avail() - (int32_t)SBC_PREBUF_BYTES;
+    /* If SBC buffer > 300 ms target, consume slightly faster (larger input step); clamp +/-0.15% */
+    int32_t  adj = level_err / 128;
     if (adj > 100)  { adj = 100; }
     if (adj < -100) { adj = -100; }
     btstack_resample_set_factor(&audio_resampler, (uint32_t)((int32_t)base_factor + adj));
@@ -282,16 +373,97 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
     g_bt_status.pcm_frames_decoded += out_frames;
 }
 
+static void sbc_decode_pump(void)
+{
+    if (!g_bt_status.streaming || (AudioOut_GetSource() != AUDIO_SRC_BT)) {
+        return;
+    }
+
+    uint32_t avail = sbc_ring_avail();
+    g_bt_status.sbc_buf_bytes = (uint16_t)avail;
+
+    if (!s_sbc_primed) {
+        if (avail < SBC_PREBUF_BYTES) {
+            return;
+        }
+        s_sbc_primed = 1U;
+    }
+
+    /* Keep AudioOut PCM ring topped up to ~58 ms by decoding SBC chunks from SRAM2 */
+    uint32_t loops = 0U;
+    while ((AudioOut_GetRingLevel() < SBC_PCM_HIGH_WATER) && (loops < 8U)) {
+        avail = sbc_ring_avail();
+        if (avail == 0U) {
+            g_bt_status.sbc_buf_underruns++;
+            s_sbc_primed = 0U;
+            break;
+        }
+        uint32_t n = (avail > sizeof(s_sbc_chunk)) ? sizeof(s_sbc_chunk) : avail;
+        uint32_t rd = s_sbc_rd;
+        for (uint32_t i = 0U; i < n; i++) {
+            s_sbc_chunk[i] = s_sbc_ring[rd & SBC_RING_MASK];
+            rd++;
+        }
+        s_sbc_rd = rd;
+        btstack_sbc_decoder_process_data(&sbc_decoder_state, 0, s_sbc_chunk, (int)n);
+        loops++;
+    }
+
+    g_bt_status.sbc_buf_bytes = (uint16_t)sbc_ring_avail();
+}
+
+static void sbc_decode_timer_handler(btstack_timer_source_t *ts)
+{
+    sbc_decode_pump();
+    btstack_run_loop_set_timer(ts, 5U);
+    btstack_run_loop_add_timer(ts);
+}
+
 static AudioSource_t s_last_seen_source = AUDIO_SRC_BT;
+static uint8_t s_tx_pwr_stage  = 0U; /* 0=pending inquiry pwr, 1=done */
+static uint8_t s_acl_rf_stage  = 0U; /* 0=pkt_type, 1=fc26, 2=fda5, 3=read_cur, 4=read_max, 5=rssi */
+static uint8_t s_last_pwr_type = 0U;
 
 static void heartbeat_handler(btstack_timer_source_t *ts)
 {
     g_bt_status.heartbeat++;
 
+    /* Optimize RF link: disable fragile 3 Mbps 8-DPSK (3-DHx), try +10 dBm VSCs, poll RSSI */
+    if (g_bt_status.patchram_done && hci_can_send_command_packet_now()) {
+        if (s_tx_pwr_stage == 0U) {
+            s_tx_pwr_stage = 1U;
+            hci_send_cmd(&hci_write_inquiry_transmit_power_level, 10);
+        } else if (g_bt_status.acl_handle != HCI_CON_HANDLE_INVALID) {
+            if (s_acl_rf_stage == 0U) {
+                /* Force robust 2 Mbps DQPSK + 1 Mbps GFSK (+6..10 dB better SNR than 3-DHx) */
+                s_acl_rf_stage = 1U;
+                hci_send_cmd(&hci_change_connection_packet_type,
+                             g_bt_status.acl_handle, hci_usable_acl_packet_types());
+            } else if (s_acl_rf_stage == 1U) {
+                s_acl_rf_stage = 2U;
+                hci_send_cmd(&hci_ifx_set_tx_power_fc26, g_bt_status.acl_handle, 10);
+            } else if (s_acl_rf_stage == 2U) {
+                s_acl_rf_stage = 3U;
+                hci_send_cmd(&hci_bcm_set_tx_pwr, 0U, 10U, g_bt_status.acl_handle);
+            } else if (s_acl_rf_stage == 3U) {
+                s_acl_rf_stage = 4U;
+                s_last_pwr_type = 0U;
+                hci_send_cmd(&hci_read_transmit_power_level, g_bt_status.acl_handle, 0U);
+            } else if (s_acl_rf_stage == 4U) {
+                s_acl_rf_stage = 5U;
+                s_last_pwr_type = 1U;
+                hci_send_cmd(&hci_read_transmit_power_level, g_bt_status.acl_handle, 1U);
+            } else if ((g_bt_status.heartbeat % 5U) == 0U) {
+                hci_send_cmd(&hci_read_rssi, g_bt_status.acl_handle);
+            }
+        }
+    }
+
     /* If USB-C just disconnected and handed AudioOut back to BT, restore amp state */
     AudioSource_t cur_src = AudioOut_GetSource();
     if ((s_last_seen_source == AUDIO_SRC_USB) && (cur_src == AUDIO_SRC_BT)) {
         if (g_bt_status.streaming) {
+            sbc_ring_clear();
             AudioOut_Clear();
             resampler_src_rate = 0U;
             btstack_sbc_decoder_init(&sbc_decoder_state, SBC_MODE_STANDARD, &handle_pcm_data, NULL);
@@ -327,6 +499,44 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 gap_local_bd_addr(local_addr);
                 memcpy((void *)g_bt_status.local_bd_addr, local_addr, 6U);
                 g_bt_status.patchram_done = 1U;
+            }
+            break;
+        }
+        case HCI_EVENT_CONNECTION_COMPLETE:
+            if (hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+                g_bt_status.acl_handle = hci_event_connection_complete_get_connection_handle(packet);
+                s_acl_rf_stage = 0U;
+            }
+            break;
+        case HCI_EVENT_DISCONNECTION_COMPLETE:
+            if (hci_event_disconnection_complete_get_connection_handle(packet) == g_bt_status.acl_handle) {
+                g_bt_status.acl_handle = HCI_CON_HANDLE_INVALID;
+                g_bt_status.rssi_dbm   = 0;
+            }
+            break;
+        case HCI_EVENT_COMMAND_STATUS: {
+            uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
+            if (opcode == HCI_OPCODE_HCI_CHANGE_CONNECTION_PACKET_TYPE) {
+                g_bt_status.pkt_type_status = hci_event_command_status_get_status(packet);
+            }
+            break;
+        }
+        case HCI_EVENT_COMMAND_COMPLETE: {
+            uint16_t opcode = hci_event_command_complete_get_command_opcode(packet);
+            const uint8_t *ret = hci_event_command_complete_get_return_parameters(packet);
+            if (opcode == 0xFC26U) {
+                g_bt_status.tx_pwr_fc26_status = ret[0];
+            } else if (opcode == HCI_OPCODE_HCI_BCM_SET_TX_PWR) {
+                g_bt_status.tx_pwr_fda5_status = ret[0];
+            } else if ((opcode == HCI_OPCODE_HCI_READ_TRANSMIT_POWER_LEVEL) && (ret[0] == 0U)) {
+                int8_t pwr = (int8_t)ret[3];
+                if (s_last_pwr_type == 0U) {
+                    g_bt_status.tx_power_cur_dbm = pwr;
+                } else {
+                    g_bt_status.tx_power_max_dbm = pwr;
+                }
+            } else if ((opcode == HCI_OPCODE_HCI_READ_RSSI) && (ret[0] == 0U)) {
+                g_bt_status.rssi_dbm = (int8_t)ret[3];
             }
             break;
         }
@@ -382,6 +592,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         case A2DP_SUBEVENT_STREAM_STARTED:
             g_bt_status.streaming = 1U;
+            sbc_ring_clear();
             resampler_src_rate = 0U;
             btstack_sbc_decoder_init(&sbc_decoder_state, SBC_MODE_STANDARD, &handle_pcm_data, NULL);
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
@@ -391,6 +602,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
             g_bt_status.streaming = 0U;
+            sbc_ring_clear();
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
                 AudioOut_SetAmpEnable(0U);
                 AudioOut_Clear();
@@ -398,6 +610,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         case A2DP_SUBEVENT_STREAM_RELEASED:
             g_bt_status.streaming = 0U;
+            sbc_ring_clear();
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
                 AudioOut_SetAmpEnable(0U);
                 AudioOut_Clear();
@@ -407,6 +620,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             g_bt_status.connected = 0U;
             g_bt_status.streaming = 0U;
             g_bt_status.a2dp_cid  = 0U;
+            sbc_ring_clear();
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
                 AudioOut_SetAmpEnable(0U);
                 AudioOut_Clear();
@@ -453,12 +667,24 @@ static void a2dp_sink_media_handler(uint8_t local_seid, uint8_t *packet, uint16_
         return;
     }
 
-    btstack_sbc_decoder_process_data(&sbc_decoder_state, 0, &packet[pos], (int)(end - pos));
+    /* Buffer raw compressed SBC frames into 32 KB SRAM2 jitter ring (~300 ms cushion) */
+    sbc_ring_write(&packet[pos], (uint32_t)(end - pos));
+    sbc_decode_pump();
 }
 
 void BT_A2DP_Run(void)
 {
+    /* Keep SWD debug clock active during __WFI() so live SWD/HotPlug reads always work */
+    HAL_DBGMCU_EnableDBGSleepMode();
+
     memset((void *)&g_bt_status, 0, sizeof(g_bt_status));
+    g_bt_status.acl_handle         = HCI_CON_HANDLE_INVALID;
+    g_bt_status.pkt_type_status    = 0xFFU;
+    g_bt_status.tx_pwr_fc26_status = 0xFFU;
+    g_bt_status.tx_pwr_fda5_status = 0xFFU;
+    s_tx_pwr_stage                 = 0U;
+    s_acl_rf_stage                 = 0U;
+    sbc_ring_clear();
 
     /* 0. Initialize 24-bit/48 kHz MAX98357A SAI2_A DMA + background USB-C UAC1 DAC.
      *    Default source is Bluetooth; USB-C automatically takes over on connect and
@@ -477,6 +703,8 @@ void BT_A2DP_Run(void)
     hci_set_chipset(btstack_chipset_bcm_instance());
     hci_set_airoc_download_mode(true);
     hci_set_link_key_db(btstack_link_key_db_memory_instance());
+    /* Disable fragile 3 Mbps 8-DPSK (3-DHx); keep robust 2 Mbps DQPSK + 1 Mbps GFSK */
+    hci_enable_acl_packet_types(ACL_PACKET_TYPES_BR | ACL_PACKET_TYPES_EDR2);
 
     /* 3. Register HCI event handler */
     hci_event_callback_registration.callback = &hci_packet_handler;
@@ -510,10 +738,14 @@ void BT_A2DP_Run(void)
     gap_connectable_control(1U);
     gap_ssp_set_io_capability(SSP_IO_CAPABILITY_DISPLAY_YES_NO);
 
-    /* 6. Start 500 ms heartbeat timer so SWD Live Watch confirms run loop is alive */
+    /* 6. Start 100 ms RF/heartbeat timer + 5 ms SRAM2 SBC decode pump timer */
     btstack_run_loop_set_timer_handler(&heartbeat_timer, &heartbeat_handler);
-    btstack_run_loop_set_timer(&heartbeat_timer, 500U);
+    btstack_run_loop_set_timer(&heartbeat_timer, 100U);
     btstack_run_loop_add_timer(&heartbeat_timer);
+
+    btstack_run_loop_set_timer_handler(&sbc_decode_timer, &sbc_decode_timer_handler);
+    btstack_run_loop_set_timer(&sbc_decode_timer, 5U);
+    btstack_run_loop_add_timer(&sbc_decode_timer);
 
     /* 7. Power on Bluetooth (downloads PatchRAM and brings up A2DP Sink) */
     hci_power_control(HCI_POWER_ON);

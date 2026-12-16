@@ -11,6 +11,10 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include "stm32l4xx_hal.h"
+
+extern DMA_HandleTypeDef hdma_usart3_tx;
+extern DMA_HandleTypeDef hdma_usart3_rx;
 
 typedef struct {
     /* BTstack / IF310 bring-up state */
@@ -18,6 +22,16 @@ typedef struct {
     uint8_t  patchram_done;      /* 1 once PatchRAM booted and HCI_STATE_WORKING reached */
     uint8_t  local_bd_addr[6];   /* Local Bluetooth MAC address */
     uint32_t current_baudrate;   /* Active USART3 baudrate */
+    uint8_t  uart_dma_enabled;   /* 1 when USART3 TX/RX uses DMA1 Ch2/Ch3 */
+
+    /* RF TX power & link quality (live in SWD Watch) */
+    uint8_t  pkt_type_status;    /* 0x00 = switched ACL link off fragile 3-DHx onto 2-DHx/1M BR */
+    uint8_t  tx_pwr_fc26_status; /* Status of Cypress VSC 0xFC26 Set_Transmit_Power */
+    uint8_t  tx_pwr_fda5_status; /* Status of BCM VSC 0xFDA5 Set_Tx_Pwr */
+    int8_t   tx_power_cur_dbm;   /* Current ACL TX power level (dBm) */
+    int8_t   tx_power_max_dbm;   /* Max ACL TX power level reported by IF310 (dBm) */
+    int8_t   rssi_dbm;           /* Live Classic BT RSSI relative to golden range (dB) */
+    uint16_t acl_handle;         /* Active ACL connection handle */
 
     /* A2DP connection & stream state */
     uint8_t  connected;          /* 1 when A2DP signaling channel is open */
@@ -32,10 +46,13 @@ typedef struct {
     uint8_t  sbc_bitpool_min;
     uint8_t  sbc_bitpool_max;
 
-    /* Live streaming counters */
+    /* Live streaming & SRAM2 SBC jitter buffer counters */
     uint32_t media_packets_rx;   /* Increments on every A2DP media packet from phone */
     uint32_t media_bytes_rx;     /* Total SBC media payload bytes received */
     uint32_t pcm_frames_decoded; /* Total decoded PCM frames sent to SAI2 */
+    uint16_t sbc_buf_bytes;      /* Current bytes buffered in 32 KB SRAM2 SBC ring */
+    uint32_t sbc_buf_overruns;
+    uint32_t sbc_buf_underruns;
 
     /* UART & run-loop diagnostics */
     uint32_t uart_tx_count;

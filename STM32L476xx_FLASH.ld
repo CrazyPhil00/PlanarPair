@@ -227,6 +227,13 @@ SECTIONS
   PROVIDE( __bss_start = __tbss_start );
   PROVIDE( __bss_size = __bss_end - __bss_start );
 
+  /* Dedicated 32 KB SRAM2 buffer (0x10000000) for compressed-SBC jitter buffer */
+  .sram2 (NOLOAD) : ALIGN(4)
+  {
+    *(.sram2)
+    *(.sram2.*)
+  } >RAM2
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack (NOLOAD) :
   {

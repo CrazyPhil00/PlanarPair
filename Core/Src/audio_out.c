@@ -16,7 +16,7 @@ volatile AudioOut_Status_t g_audio_out;
 
 #define AUDIO_RING_MASK           (AUDIO_RING_FRAMES - 1U)
 #define AUDIO_USB_PREBUF_FRAMES   768U    /* 16 ms pre-buffer for low-latency USB-C */
-#define AUDIO_BT_PREBUF_FRAMES    2560U   /* 53 ms pre-buffer to absorb BT RF retries */
+#define AUDIO_BT_PREBUF_FRAMES    1024U   /* 21 ms PCM pre-buffer (300 ms SBC buffer lives in SRAM2) */
 
 /* Circular DMA buffer: 256 stereo frames total (128 frames = 2.67 ms per half-buffer IRQ) */
 #define AUDIO_DMA_HALF_FRAMES   128U

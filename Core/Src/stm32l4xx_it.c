@@ -58,6 +58,8 @@
 
 /* USER CODE BEGIN EV */
 extern UART_HandleTypeDef huart3;
+extern DMA_HandleTypeDef hdma_usart3_tx;
+extern DMA_HandleTypeDef hdma_usart3_rx;
 extern DMA_HandleTypeDef hdma_sai2_a;
 extern PCD_HandleTypeDef hpcd_USB_OTG_FS;
 /* USER CODE END EV */
@@ -204,6 +206,16 @@ void SysTick_Handler(void)
 void USART3_IRQHandler(void)
 {
   HAL_UART_IRQHandler(&huart3);
+}
+
+void DMA1_Channel2_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&hdma_usart3_tx);
+}
+
+void DMA1_Channel3_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&hdma_usart3_rx);
 }
 
 void DMA2_Channel3_IRQHandler(void)
