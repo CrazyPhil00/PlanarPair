@@ -312,7 +312,7 @@ void  helix_free(void *ptr)  { UNUSED(ptr); }
 #define SBC_RING_SIZE           8192U
 #define SBC_RING_MASK           (SBC_RING_SIZE - 1U)
 #define SBC_PREBUF_BYTES        3072U   /* ~75 ms pre-buffer */
-#define SBC_PCM_HIGH_WATER      1400U   /* ~29 ms in 2048-frame BT PCM ring */
+#define SBC_PCM_HIGH_WATER      2400U   /* ~50 ms in 4096-frame BT PCM ring */
 
 static uint8_t  s_sbc_ring[SBC_RING_SIZE];
 static uint32_t s_sbc_wr     = 0U;
@@ -589,16 +589,16 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
     uint32_t base_factor = (uint32_t)(((uint64_t)sample_rate << 16) / 48000U);
     int32_t  adj = 0;
     if (g_bt_status.active_codec == 2U) {
-        /* AAC: track BT PCM ring level around AUDIO_BT_TARGET_FRAMES (~21 ms) */
+        /* AAC: track BT PCM ring level around AUDIO_BT_TARGET_FRAMES (~43 ms) */
         int32_t level_err = (int32_t)AudioOut_GetBtRingLevel() - (int32_t)AUDIO_BT_TARGET_FRAMES;
-        adj = level_err / 16;
+        adj = level_err / 32;
     } else {
         /* SBC: track SBC ring level around SBC_PREBUF_BYTES (~75 ms) */
         int32_t level_err = (int32_t)sbc_ring_avail() - (int32_t)SBC_PREBUF_BYTES;
         adj = level_err / 64;
     }
-    if (adj > 100)  { adj = 100; }
-    if (adj < -100) { adj = -100; }
+    if (adj > 60)  { adj = 60; }
+    if (adj < -60) { adj = -60; }
     btstack_resample_set_factor(&audio_resampler, (uint32_t)((int32_t)base_factor + adj));
 
     uint16_t out_frames = btstack_resample_block(&audio_resampler, stereo_in, (uint32_t)num_samples, resample_out_buf);
