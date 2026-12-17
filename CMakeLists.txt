@@ -103,6 +103,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/if310_test.c
     Core/Src/audio_out.c
     Core/Src/usb_audio.c
+    Core/Src/bt_link_key_flash.c
     Core/Src/bt_a2dp_app.c
     ${BTSTACK_SRC_CORE}
     ${BTSTACK_SRC_CLASSIC}

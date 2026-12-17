@@ -14,6 +14,7 @@
 #include "if310_test.h"
 #include "audio_out.h"
 #include "usb_audio.h"
+#include "bt_link_key_flash.h"
 #include "bt_a2dp_app.h"
 
 #include "btstack_chipset_bcm.h"
@@ -962,7 +963,7 @@ void BT_A2DP_Run(void)
     hci_init(hci_transport_h4_instance(btstack_uart_block_embedded_instance()), (void *)&hci_uart_config);
     hci_set_chipset(btstack_chipset_bcm_instance());
     hci_set_airoc_download_mode(true);
-    hci_set_link_key_db(btstack_link_key_db_memory_instance());
+    hci_set_link_key_db(bt_link_key_flash_instance());
     /* Disable fragile 3 Mbps 8-DPSK (3-DHx); keep robust 2 Mbps DQPSK + 1 Mbps GFSK */
     hci_enable_acl_packet_types(ACL_PACKET_TYPES_BR | ACL_PACKET_TYPES_EDR2);
 
@@ -997,11 +998,11 @@ void BT_A2DP_Run(void)
 
     memset(sdp_a2dp_sink_service_buffer, 0, sizeof(sdp_a2dp_sink_service_buffer));
     a2dp_sink_create_sdp_record(sdp_a2dp_sink_service_buffer, sdp_create_service_record_handle(),
-                                AVDTP_SINK_FEATURE_MASK_HEADPHONE, "PlanarPair A2DP", NULL);
+                                AVDTP_SINK_FEATURE_MASK_HEADPHONE, "PlanarPair", NULL);
     sdp_register_service(sdp_a2dp_sink_service_buffer);
 
     /* 5. Make device discoverable & connectable as Headphones */
-    gap_set_local_name("PlanarPair A2DP");
+    gap_set_local_name("PlanarPair");
     gap_set_class_of_device(0x200418U); /* Audio / Rendering / Headphones */
     gap_discoverable_control(1U);
     gap_connectable_control(1U);
