@@ -517,6 +517,7 @@ uint8_t l2cap_disconnect(uint16_t local_cid);
  * @brief Queries the maximal transfer unit (MTU) for L2CAP channel with given identifier. 
  */
 uint16_t l2cap_get_remote_mtu_for_local_cid(uint16_t local_cid);
+uint16_t l2cap_get_remote_cid_for_local_cid(uint16_t local_cid);
 
 /** 
  * @brief Sends L2CAP data packet to the channel with given identifier.

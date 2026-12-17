@@ -81,6 +81,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/if310_test.c
     Core/Src/if310_offload_probe.c
     Core/Src/if310_bis_test.c
+    Core/Src/if310_a2dp_offload.c
     Core/Src/audio_out.c
     Core/Src/usb_audio.c
     Core/Src/bt_a2dp_app.c

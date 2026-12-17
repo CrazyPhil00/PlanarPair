@@ -14,6 +14,7 @@
 #include "if310_test.h"
 #include "if310_offload_probe.h"
 #include "if310_bis_test.h"
+#include "if310_a2dp_offload.h"
 #include "audio_out.h"
 #include "usb_audio.h"
 #include "bt_a2dp_app.h"
@@ -501,7 +502,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
                 gap_local_bd_addr(local_addr);
                 memcpy((void *)g_bt_status.local_bd_addr, local_addr, 6U);
                 g_bt_status.patchram_done = 1U;
-                IF310_OffloadProbe_Start();
+                /* Boot-time probe/BIS test already verified in docs/if310-board-offload-results.md;
+                 * keep UIPC/TDM1 clean for live phone A2DP offload handoff. */
             }
             break;
         }
@@ -582,10 +584,18 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         }
         case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION: {
-            g_bt_status.sample_rate_hz  = a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(packet);
+            uint32_t sf   = a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(packet);
+            uint8_t  ch   = a2dp_subevent_signaling_media_codec_sbc_configuration_get_channel_mode(packet);
+            uint8_t  blk  = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
+            uint8_t  sub  = a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
+            uint8_t  alc  = a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(packet);
+            uint8_t  bmin = a2dp_subevent_signaling_media_codec_sbc_configuration_get_min_bitpool_value(packet);
+            uint8_t  bmax = a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(packet);
+            g_bt_status.sample_rate_hz  = sf;
             g_bt_status.num_channels    = a2dp_subevent_signaling_media_codec_sbc_configuration_get_num_channels(packet);
-            g_bt_status.sbc_bitpool_min = a2dp_subevent_signaling_media_codec_sbc_configuration_get_min_bitpool_value(packet);
-            g_bt_status.sbc_bitpool_max = a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(packet);
+            g_bt_status.sbc_bitpool_min = bmin;
+            g_bt_status.sbc_bitpool_max = bmax;
+            IF310_A2dpOffload_SetSbcConfig(sf, ch, blk, sub, alc, bmax);
             break;
         }
         case A2DP_SUBEVENT_STREAM_ESTABLISHED:
@@ -605,6 +615,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
             g_bt_status.streaming = 0U;
+            IF310_A2dpOffload_Stop();
             sbc_ring_clear();
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
                 AudioOut_SetAmpEnable(0U);
@@ -613,6 +624,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             break;
         case A2DP_SUBEVENT_STREAM_RELEASED:
             g_bt_status.streaming = 0U;
+            IF310_A2dpOffload_Stop();
             sbc_ring_clear();
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
                 AudioOut_SetAmpEnable(0U);
@@ -623,6 +635,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             g_bt_status.connected = 0U;
             g_bt_status.streaming = 0U;
             g_bt_status.a2dp_cid  = 0U;
+            IF310_A2dpOffload_Stop();
             sbc_ring_clear();
             if (AudioOut_GetSource() == AUDIO_SRC_BT) {
                 AudioOut_SetAmpEnable(0U);
@@ -636,10 +649,24 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
 
 static void a2dp_sink_media_handler(uint8_t local_seid, uint8_t *packet, uint16_t size)
 {
-    UNUSED(local_seid);
-
     g_bt_status.media_packets_rx++;
     g_bt_status.media_bytes_rx += size;
+
+    /* Trigger hosted A2DP UIPC offload handoff on the very first RTP packet */
+    if (size >= 12U) {
+        if ((g_if310_offload.state == 0U) || (g_if310_offload.state == 4U)) {
+            uint32_t ssrc = ((uint32_t)packet[8] << 24) | ((uint32_t)packet[9] << 16)
+                          | ((uint32_t)packet[10] << 8) | (uint32_t)packet[11];
+            IF310_A2dpOffload_OnFirstMediaPacket(local_seid, g_bt_status.acl_handle, ssrc);
+        } else {
+            IF310_A2dpOffload_OnMediaPacket();
+        }
+    }
+
+    /* Once IF310 offload is active, skip host SBC decoding */
+    if (g_if310_offload.offload_active) {
+        return;
+    }
 
     /* Yield audio output cleanly while USB-C host is connected */
     if (AudioOut_GetSource() != AUDIO_SRC_BT) {
@@ -714,6 +741,7 @@ void BT_A2DP_Run(void)
     hci_add_event_handler(&hci_event_callback_registration);
     IF310_OffloadProbe_Init();
     IF310_BisTest_Init();
+    IF310_A2dpOffload_Init();
 
     /* 4. Initialize L2CAP, SDP, and A2DP Sink */
     l2cap_init();

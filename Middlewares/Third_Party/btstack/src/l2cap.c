@@ -1492,6 +1492,14 @@ uint16_t l2cap_get_remote_mtu_for_local_cid(uint16_t local_cid){
     }
     return 0;
 }
+
+uint16_t l2cap_get_remote_cid_for_local_cid(uint16_t local_cid){
+    l2cap_channel_t * channel = l2cap_get_channel_for_local_cid(local_cid);
+    if (channel) {
+        return channel->remote_cid;
+    }
+    return 0;
+}
 #endif
 
 #ifdef ENABLE_CLASSIC

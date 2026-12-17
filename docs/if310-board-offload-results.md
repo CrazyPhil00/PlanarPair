@@ -100,13 +100,37 @@ Executed automatically right after Step 1 with BLE + LE Isochronous Streams enab
 
 ---
 
+## Step 3: Live Phone A2DP Sink UIPC Handoff Test (`Core/Src/if310_a2dp_offload.c`)
+
+Tested live on Board v5 with a connected phone streaming A2DP SBC (`44.1 kHz`, bitpool `53`, `acl_handle = 0x000B`, `lcid = 0x0082`, `rcid = 0x0309`, `mtu = 1004`). On the first RTP media packet, the STM32 issued the complete AOSP UIPC-over-HCI (`0xFC8B`) + `0xFC1C` sequence and then measured incoming host ACL packets and TDM1 hardware lines (`PB3` SCK, `PB6` WS, `PC12` DO):
+
+| Command | Status | Raw Return Payload | Result |
+|---|---|---|---|
+| `0xFC1C FC 00 00 01 01` (Transcoder pair 00 ON) | `0x00` OK | — | Accepted |
+| `0xFC1C FB 01 00 00 00` (44.1→48 kHz resampler ON) | `0x00` OK | — | Accepted |
+| `0xFC8B 08 90 00` (`UIPC_OPEN_REQ`) | `0x00` OK | — | Accepted |
+| `0xFC8B 03 90 00` (`L2C_SYNC_TO_LITE_REQ`, `0x0082`/`0x0309`/`0x000B`) | `0x00` OK | `00 03 90 01 00 00 01 82 00` | `L2C_SYNC_TO_LITE_RSP`, status `0x00`, 1 stream `0x0082` |
+| `0xFC8B 06 90 08` (`AVDT_SYNC_TO_BTC_LITE_REQ`, `0x0082`) | `0x00` OK | `00 06 90 09 00` | `AVDT_SYNC_TO_BTC_LITE_RSP`, status `0x00` |
+| `0xFC8B 05 90 17` (`AUDIO_ROUTE_CONFIG_REQ`, `BTSNK → I2S 48k`) | `0x00` OK | `00 05 90 18 00` | `AUDIO_ROUTE_CONFIG_RSP`, status `0x00` |
+| `0xFC8B 05 90 13` (`AUDIO_CODEC_CONFIG_REQ`, `SBC_DEC 44.1k`) | `0x00` OK | `00 05 90 14 00` | `AUDIO_CODEC_CONFIG_RSP`, status `0x00` |
+| `0xFC8B 05 90 0B` (`A2DP_START_REQ`, `0x0082`, MTU `1004`) | `0x00` OK | `00 05 90 0C 82 00 00` | `A2DP_START_RSP`, `lcid=0x0082`, status `0x00` |
+| **Live RX ACL interception & TDM1 measurement** | **NOT INTERCEPTED** | `pkts_before=8`, `pkts_after=1705 → 2575` | **Incoming A2DP ACL packets still routed to STM32 host; `tdm1_sck_hz = 0`, `tdm1_ws_hz = 0`, `tdm1_do_edges = 0`** |
+
+**Conclusion for Option B (Hosted A2DP Sink UIPC):**
+- Although the CYW55310 ROM accepts every AOSP `0xFC8B` UIPC command (`L2C_SYNC`, `AVDT_SYNC`, `AUDIO_ROUTE_CONFIG`, `AUDIO_CODEC_CONFIG`, `A2DP_START`) with status `0x00`, those commands only configure the **A2DP Source (TX)** lite-host path — they do **not** install an RX ACL L2CAP filter to intercept incoming phone A2DP Sink media packets in hosted mode.
+- Therefore, **Option C is the confirmed, production-ready hosted architecture**:
+  - **Phone Ear:** STM32L476 decodes A2DP (**AAC-LC 256 kbps** via Helix in SRAM2 or **SBC**, already verified live at 0 errors) → plays local ear on `SAI2_A` → feeds PCM to IF310 (`Data_Path_ID = 0x00` over HCI ISO or `0x60`/`0x61` over TDM1) → **IF310 hardware LC3 encoder** broadcasts stereo 2-BIS Auracast BIG (already verified live at exact `10.000 ms` cadence).
+  - **Listener Ear:** IF310 syncs to BIG → **IF310 hardware LC3 decoder** → `MXTDM_0` (`0x60`/`0x61` = TDM1, `3.072 MHz` SCK) → STM32 `SAI2_B` → `SAI2_A` → MAX98357A.
+
+---
+
 ## Key Architectural Takeaways & Action Items
 
 1. **Clocking & `PB6` (`TDM1_WS`) Hardware Check:**
    - The `3.072 MHz` measurement on `PB3` proves **`MXTDM_0` (`0x60`/`0x61`) = module TDM1** and **IF310 is I2S Master at `64 × 48 kHz`** (2 × 32-bit slots, matching `MAX98357A` / `SAI2_A`!).
    - Because IF310 drives `TDM1_SCK` as Master, STM32 `SAI1_B` must be configured as **Slave** (`SAI_MODESLAVE_TX`) with `SAI2_B` synchronous to `SAI1` (`SAI_SYNCHRONOUS_EXT_SAI1`) for Listener-Ear RX (`TDM1_DO` -> `PC12`).
    - **Check Board v5 hardware on `PB6` (`TDM1_WS`):** `PB6` read floating (`PU=1`, `PD=0`, `0 Hz`) while `PB3` was actively driven at `3.072 MHz`. Verify continuity between IF310 pin 44 (`TDM1_WS`), its 33 Ω series resistor, and STM32 `PB6` before wiring `SAI1_B`/`SAI2_B` DMA audio.
-2. **All Three Firmware Architectures Are Unlocked on Stock `0211`:**
+2. **Confirmed Firmware Architecture on Stock `0211`:**
    - **Listener Ear:** Standard HCI BIS Sink with `Configure_Data_Path(Output, 0x60/0x61)` + `LE_Setup_ISO_Data_Path(Output, 0x60/0x61, LC3, 35 ms, IFX LTV)` -> IF310 decodes LC3 -> `TDM1_DO` (`PC12`) -> `SAI2_B` -> `SAI2_A` -> MAX98357A.
-   - **Phone Ear Option C (Immediate Baseline):** STM32 decodes A2DP SBC and feeds IF310 LC3 encoder either via `TDM1_DI` (`0x60`/`0x61`, once `PB6` WS is verified) or directly over HCI (`Data_Path_ID = 0x00`, works immediately without TDM1 WS).
-   - **Phone Ear Option B (Zero-CPU Hosted Transcoder):** Ready for end-to-end live phone test — hook `L2C_SYNC_TO_LITE_REQ`, `AVDT_SYNC_TO_BTC_LITE_REQ`, and `A2DP_START_REQ` into `bt_a2dp_app.c` on `A2DP_SUBEVENT_STREAM_STARTED` alongside `0xFC1C FC 00 00 01 01` + `FB 01 00 00 00` + BIG `0x00`/`0x01`.
+   - **Phone Ear (Option C — Verified):** STM32 decodes A2DP AAC-LC / SBC and feeds IF310 LC3 encoder either via `Data_Path_ID = 0x00` (HCI PCM offload, works immediately without TDM1 WS) or `TDM1_DI` (`0x60`/`0x61`, once `PB6` WS is verified).
+   - **Phone Ear (Option B — Closed):** AOSP `0xFC8B` UIPC commands return `0x00 OK` on stock `0211`, but do not intercept incoming RX A2DP Sink ACL packets in hosted mode.
