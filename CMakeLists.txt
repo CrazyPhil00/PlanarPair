@@ -60,13 +60,41 @@ list(FILTER BTSTACK_SRC_CLASSIC EXCLUDE REGEX "pbap_.*\\.c$")
 list(FILTER BTSTACK_SRC_CLASSIC EXCLUDE REGEX "goep_.*\\.c$")
 list(FILTER BTSTACK_SRC_CLASSIC EXCLUDE REGEX "bnep\\.c$")
 
-# Optimize BTstack & Bluedroid SBC decoder even in Debug builds so real-time audio never stutters
+# Helix fixed-point AAC-LC decoder (no SBR)
+set(HELIX_AAC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/Middlewares/Third_Party/libhelix-aac)
+set(HELIX_AAC_SRC
+    ${HELIX_AAC_ROOT}/aacdec.c
+    ${HELIX_AAC_ROOT}/aactabs.c
+    ${HELIX_AAC_ROOT}/bitstream.c
+    ${HELIX_AAC_ROOT}/buffers.c
+    ${HELIX_AAC_ROOT}/dct4.c
+    ${HELIX_AAC_ROOT}/decelmnt.c
+    ${HELIX_AAC_ROOT}/dequant.c
+    ${HELIX_AAC_ROOT}/fft.c
+    ${HELIX_AAC_ROOT}/filefmt.c
+    ${HELIX_AAC_ROOT}/huffman.c
+    ${HELIX_AAC_ROOT}/hufftabs.c
+    ${HELIX_AAC_ROOT}/imdct.c
+    ${HELIX_AAC_ROOT}/noiseless.c
+    ${HELIX_AAC_ROOT}/pns.c
+    ${HELIX_AAC_ROOT}/stproc.c
+    ${HELIX_AAC_ROOT}/tns.c
+    ${HELIX_AAC_ROOT}/trigtabs.c
+)
+
+# Optimize BTstack, Bluedroid SBC, and Helix AAC decoder even in Debug builds so real-time audio never stutters
 set_source_files_properties(
     ${BTSTACK_SRC_CORE}
     ${BTSTACK_SRC_CLASSIC}
     ${BTSTACK_SRC_BCM}
     ${BTSTACK_SRC_BLUEDROID}
     PROPERTIES COMPILE_OPTIONS "-O2"
+)
+set_source_files_properties(
+    ${HELIX_AAC_SRC}
+    PROPERTIES
+        COMPILE_DEFINITIONS "USE_DEFAULT_STDLIB;ARDUINO"
+        COMPILE_OPTIONS "-O2;-Wno-unused-variable;-Wno-unused-but-set-variable;-Wno-unused-function"
 )
 
 # Add sources to executable
@@ -80,6 +108,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${BTSTACK_SRC_CLASSIC}
     ${BTSTACK_SRC_BCM}
     ${BTSTACK_SRC_BLUEDROID}
+    ${HELIX_AAC_SRC}
     ${BTSTACK_ROOT}/platform/embedded/btstack_run_loop_embedded.c
     ${BTSTACK_ROOT}/platform/embedded/btstack_uart_block_embedded.c
     ${BTSTACK_ROOT}/patchram/CYW55500A1_001.002.032.0211.0125.c
@@ -92,6 +121,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${BTSTACK_ROOT}/chipset/bcm
     ${BTSTACK_ROOT}/platform/embedded
     ${BTSTACK_ROOT}/3rd-party/bluedroid/decoder/include
+    ${HELIX_AAC_ROOT}
 )
 
 # Add project symbols (macros)

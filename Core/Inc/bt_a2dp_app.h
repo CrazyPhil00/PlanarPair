@@ -40,17 +40,22 @@ typedef struct {
     uint16_t a2dp_cid;
     uint8_t  local_seid;
 
-    /* Negotiated SBC stream parameters */
+    /* Negotiated stream parameters */
+    uint8_t  active_codec;       /* 0=none, 1=SBC, 2=AAC-LC */
     uint32_t sample_rate_hz;     /* 44100 or 48000 */
     uint8_t  num_channels;       /* 1 or 2 */
     uint8_t  sbc_bitpool_min;
     uint8_t  sbc_bitpool_max;
+    uint32_t aac_bitrate;        /* Negotiated AAC bitrate (bps) */
 
-    /* Live streaming & SRAM2 SBC jitter buffer counters */
+    /* Live streaming & decoder counters */
     uint32_t media_packets_rx;   /* Increments on every A2DP media packet from phone */
-    uint32_t media_bytes_rx;     /* Total SBC media payload bytes received */
+    uint32_t media_bytes_rx;     /* Total media payload bytes received */
     uint32_t pcm_frames_decoded; /* Total decoded PCM frames sent to SAI2 */
-    uint16_t sbc_buf_bytes;      /* Current bytes buffered in 32 KB SRAM2 SBC ring */
+    uint32_t aac_frames_ok;      /* Decoded AAC-LC frames (1024 samples each) */
+    uint32_t aac_errors;         /* LATM/Helix AAC decode errors */
+    int16_t  last_aac_err;       /* Last Helix AACDecode error code */
+    uint16_t sbc_buf_bytes;      /* Current bytes buffered in SBC ring */
     uint32_t sbc_buf_overruns;
     uint32_t sbc_buf_underruns;
 
