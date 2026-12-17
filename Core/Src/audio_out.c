@@ -15,7 +15,7 @@ volatile AudioOut_Status_t g_audio_out;
 
 #define AUDIO_BT_RING_MASK        (AUDIO_BT_RING_FRAMES - 1U)
 #define AUDIO_USB_RING_MASK       (AUDIO_USB_RING_FRAMES - 1U)
-#define AUDIO_BT_PREBUF_FRAMES    1800U   /* 37.5 ms BT PCM pre-buffer (absorbs AAC jitter) */
+#define AUDIO_BT_PREBUF_FRAMES    2400U   /* 50.0 ms BT PCM pre-buffer */
 #define AUDIO_USB_PREBUF_FRAMES   512U    /* 10.7 ms USB PCM pre-buffer */
 
 /* Circular DMA buffer: 256 stereo frames total (128 frames = 2.67 ms per half-buffer IRQ) */
@@ -26,8 +26,8 @@ volatile AudioOut_Status_t g_audio_out;
 #define PCM24_MAX                 8388607L
 #define PCM24_MIN                (-8388608L)
 
-/* Dual independent stereo 24-bit rings (16 KB + 16 KB = 32 KB total) */
-static int32_t  s_bt_ring[AUDIO_BT_RING_FRAMES * 2U];
+/* Dual independent stereo rings: BT 16-bit (32 KB = 171 ms) + USB 24-bit (16 KB = 43 ms) */
+static int16_t  s_bt_ring[AUDIO_BT_RING_FRAMES * 2U];
 static volatile uint32_t s_bt_wr = 0U;
 static volatile uint32_t s_bt_rd = 0U;
 
@@ -219,8 +219,8 @@ static void fill_dma_half(int32_t *dst, uint32_t frames)
 
         if (i < bt_take) {
             uint32_t idx = (bt_rd & AUDIO_BT_RING_MASK) * 2U;
-            l_sum += apply_volume_24(s_bt_ring[idx],      bt_vol, 0U);
-            r_sum += apply_volume_24(s_bt_ring[idx + 1U], bt_vol, 0U);
+            l_sum += apply_volume_24(((int32_t)s_bt_ring[idx])      << 8, bt_vol, 0U);
+            r_sum += apply_volume_24(((int32_t)s_bt_ring[idx + 1U]) << 8, bt_vol, 0U);
             bt_rd++;
         }
 
@@ -425,8 +425,8 @@ void AudioOut_WriteBtFrames(const int16_t *stereo_pcm, uint32_t num_frames)
 
     for (uint32_t i = 0U; i < num_frames; i++) {
         uint32_t idx = (wr & AUDIO_BT_RING_MASK) * 2U;
-        s_bt_ring[idx]      = ((int32_t)stereo_pcm[i * 2U])      << 8;
-        s_bt_ring[idx + 1U] = ((int32_t)stereo_pcm[i * 2U + 1U]) << 8;
+        s_bt_ring[idx]      = stereo_pcm[i * 2U];
+        s_bt_ring[idx + 1U] = stereo_pcm[i * 2U + 1U];
         wr++;
     }
 
