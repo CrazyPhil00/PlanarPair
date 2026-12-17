@@ -589,16 +589,20 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
     uint32_t base_factor = (uint32_t)(((uint64_t)sample_rate << 16) / 48000U);
     int32_t  adj = 0;
     if (g_bt_status.active_codec == 2U) {
-        /* AAC: track BT PCM ring level around AUDIO_BT_TARGET_FRAMES (~43 ms) */
+        /* AAC: track BT PCM ring level around AUDIO_BT_TARGET_FRAMES (3200 = 67 ms).
+         * Allow up to +/-600 (~1.0%) pull-in so initial phone bursts drain smoothly
+         * back to 3200 instead of staying pinned at 8192 and overrunning. */
         int32_t level_err = (int32_t)AudioOut_GetBtRingLevel() - (int32_t)AUDIO_BT_TARGET_FRAMES;
-        adj = level_err / 32;
+        adj = level_err / 8;
+        if (adj > 600)  { adj = 600; }
+        if (adj < -600) { adj = -600; }
     } else {
         /* SBC: track SBC ring level around SBC_PREBUF_BYTES (~75 ms) */
         int32_t level_err = (int32_t)sbc_ring_avail() - (int32_t)SBC_PREBUF_BYTES;
         adj = level_err / 64;
+        if (adj > 100)  { adj = 100; }
+        if (adj < -100) { adj = -100; }
     }
-    if (adj > 60)  { adj = 60; }
-    if (adj < -60) { adj = -60; }
     btstack_resample_set_factor(&audio_resampler, (uint32_t)((int32_t)base_factor + adj));
 
     uint16_t out_frames = btstack_resample_block(&audio_resampler, stereo_in, (uint32_t)num_samples, resample_out_buf);
