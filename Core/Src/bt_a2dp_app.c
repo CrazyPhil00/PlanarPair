@@ -312,7 +312,7 @@ void  helix_free(void *ptr)  { UNUSED(ptr); }
 #define SBC_RING_SIZE           8192U
 #define SBC_RING_MASK           (SBC_RING_SIZE - 1U)
 #define SBC_PREBUF_BYTES        3072U   /* ~75 ms pre-buffer */
-#define SBC_PCM_HIGH_WATER      2400U   /* ~50 ms in PCM ring */
+#define SBC_PCM_HIGH_WATER      1400U   /* ~29 ms in 2048-frame BT PCM ring */
 
 static uint8_t  s_sbc_ring[SBC_RING_SIZE];
 static uint32_t s_sbc_wr     = 0U;
@@ -566,10 +566,6 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
 {
     UNUSED(context);
 
-    if (AudioOut_GetSource() != AUDIO_SRC_BT) {
-        return;
-    }
-
     if ((num_samples <= 0) || (num_samples > 128)) {
         return;
     }
@@ -583,8 +579,8 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
         stereo_in = stereo_tmp_buf;
     }
 
-    /* Resample (44.1 -> 48 kHz or 48 -> 48 kHz) with gentle drift tracking centered
-     * on SBC_PREBUF_BYTES (~300 ms in SRAM2) so clock mismatch never empties/overflows. */
+    /* Resample (44.1 -> 48 kHz or 48 -> 48 kHz) with gentle drift tracking so
+     * BT stays locked to the 48 kHz SAI2 / USB-C clock with zero glitches. */
     if ((uint32_t)sample_rate != resampler_src_rate) {
         resampler_src_rate = (uint32_t)sample_rate;
         btstack_resample_init(&audio_resampler, 2);
@@ -593,8 +589,8 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
     uint32_t base_factor = (uint32_t)(((uint64_t)sample_rate << 16) / 48000U);
     int32_t  adj = 0;
     if (g_bt_status.active_codec == 2U) {
-        /* AAC: track PCM ring level around AUDIO_BT_TARGET_FRAMES (~53 ms) */
-        int32_t level_err = (int32_t)AudioOut_GetRingLevel() - (int32_t)AUDIO_BT_TARGET_FRAMES;
+        /* AAC: track BT PCM ring level around AUDIO_BT_TARGET_FRAMES (~21 ms) */
+        int32_t level_err = (int32_t)AudioOut_GetBtRingLevel() - (int32_t)AUDIO_BT_TARGET_FRAMES;
         adj = level_err / 16;
     } else {
         /* SBC: track SBC ring level around SBC_PREBUF_BYTES (~75 ms) */
@@ -606,13 +602,13 @@ static void handle_pcm_data(int16_t *data, int num_samples, int num_channels, in
     btstack_resample_set_factor(&audio_resampler, (uint32_t)((int32_t)base_factor + adj));
 
     uint16_t out_frames = btstack_resample_block(&audio_resampler, stereo_in, (uint32_t)num_samples, resample_out_buf);
-    AudioOut_WriteFrames(resample_out_buf, out_frames);
+    AudioOut_WriteBtFrames(resample_out_buf, out_frames);
     g_bt_status.pcm_frames_decoded += out_frames;
 }
 
 static void sbc_decode_pump(void)
 {
-    if (!g_bt_status.streaming || (AudioOut_GetSource() != AUDIO_SRC_BT)) {
+    if (!g_bt_status.streaming) {
         return;
     }
 
@@ -626,9 +622,9 @@ static void sbc_decode_pump(void)
         s_sbc_primed = 1U;
     }
 
-    /* Keep AudioOut PCM ring topped up to ~58 ms by decoding SBC chunks from SRAM2 */
+    /* Keep BT PCM ring topped up to ~29 ms by decoding SBC chunks */
     uint32_t loops = 0U;
-    while ((AudioOut_GetRingLevel() < SBC_PCM_HIGH_WATER) && (loops < 8U)) {
+    while ((AudioOut_GetBtRingLevel() < SBC_PCM_HIGH_WATER) && (loops < 8U)) {
         avail = sbc_ring_avail();
         if (avail == 0U) {
             g_bt_status.sbc_buf_underruns++;
@@ -656,7 +652,6 @@ static void sbc_decode_timer_handler(btstack_timer_source_t *ts)
     btstack_run_loop_add_timer(ts);
 }
 
-static AudioSource_t s_last_seen_source = AUDIO_SRC_BT;
 static uint8_t s_tx_pwr_stage  = 0U; /* 0=pending inquiry pwr, 1=done */
 static uint8_t s_acl_rf_stage  = 0U; /* 0=pkt_type, 1=fc26, 2=fda5, 3=read_cur, 4=read_max, 5=rssi */
 static uint8_t s_last_pwr_type = 0U;
@@ -695,21 +690,6 @@ static void heartbeat_handler(btstack_timer_source_t *ts)
             }
         }
     }
-
-    /* If USB-C just disconnected and handed AudioOut back to BT, restore amp state */
-    AudioSource_t cur_src = AudioOut_GetSource();
-    if ((s_last_seen_source == AUDIO_SRC_USB) && (cur_src == AUDIO_SRC_BT)) {
-        if (g_bt_status.streaming) {
-            sbc_ring_clear();
-            AudioOut_Clear();
-            resampler_src_rate = 0U;
-            btstack_sbc_decoder_init(&sbc_decoder_state, SBC_MODE_STANDARD, &handle_pcm_data, NULL);
-            AudioOut_SetAmpEnable(1U);
-        } else {
-            AudioOut_SetAmpEnable(0U);
-        }
-    }
-    s_last_seen_source = cur_src;
 
     btstack_run_loop_set_timer(ts, 100U);
     btstack_run_loop_add_timer(ts);
@@ -812,6 +792,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
                 memcpy((void *)g_bt_status.peer_bd_addr, peer, 6U);
                 g_bt_status.a2dp_cid  = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
                 g_bt_status.connected = 1U;
+                AudioOut_PlayTone(AUDIO_TONE_BT_CONNECT);
             }
             break;
         }
@@ -849,36 +830,29 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel, uint
             } else {
                 btstack_sbc_decoder_init(&sbc_decoder_state, SBC_MODE_STANDARD, &handle_pcm_data, NULL);
             }
-            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
-                AudioOut_Clear();
-                AudioOut_SetAmpEnable(1U);
-            }
+            AudioOut_ClearBt();
+            AudioOut_SetBtActive(1U);
             break;
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
             g_bt_status.streaming = 0U;
             sbc_ring_clear();
-            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
-                AudioOut_SetAmpEnable(0U);
-                AudioOut_Clear();
-            }
+            AudioOut_SetBtActive(0U);
+            AudioOut_ClearBt();
             break;
         case A2DP_SUBEVENT_STREAM_RELEASED:
             g_bt_status.streaming = 0U;
             sbc_ring_clear();
-            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
-                AudioOut_SetAmpEnable(0U);
-                AudioOut_Clear();
-            }
+            AudioOut_SetBtActive(0U);
+            AudioOut_ClearBt();
             break;
         case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
             g_bt_status.connected = 0U;
             g_bt_status.streaming = 0U;
             g_bt_status.a2dp_cid  = 0U;
             sbc_ring_clear();
-            if (AudioOut_GetSource() == AUDIO_SRC_BT) {
-                AudioOut_SetAmpEnable(0U);
-                AudioOut_Clear();
-            }
+            AudioOut_SetBtActive(0U);
+            AudioOut_ClearBt();
+            AudioOut_PlayTone(AUDIO_TONE_BT_DISCONNECT);
             break;
         default:
             break;
@@ -892,12 +866,7 @@ static void a2dp_sink_media_handler(uint8_t local_seid, uint8_t *packet, uint16_
     g_bt_status.media_packets_rx++;
     g_bt_status.media_bytes_rx += size;
 
-    /* Yield audio output cleanly while USB-C host is connected */
-    if (AudioOut_GetSource() != AUDIO_SRC_BT) {
-        return;
-    }
-
-    /* Parse RTP header (12 bytes + CSRC + optional extension) + 1-byte SBC payload header */
+    /* Parse RTP header (12 bytes + CSRC + optional extension) */
     if (size < 14U) {
         return;
     }
@@ -947,12 +916,9 @@ void BT_A2DP_Run(void)
     s_acl_rf_stage                 = 0U;
     sbc_ring_clear();
 
-    /* 0. Initialize 24-bit/48 kHz MAX98357A SAI2_A DMA + background USB-C UAC1 DAC.
-     *    Default source is Bluetooth; USB-C automatically takes over on connect and
-     *    hands back to Bluetooth on disconnect. */
+    /* 0. Initialize 24-bit/48 kHz MAX98357A SAI2_A dual-source mixer + USB-C UAC1 DAC.
+     *    Both Bluetooth and USB-C stream simultaneously into independent rings and mix live. */
     (void)AudioOut_Init();
-    AudioOut_SetSource(AUDIO_SRC_BT);
-    s_last_seen_source = AUDIO_SRC_BT;
     USBAudio_Init();
 
     /* 1. Initialize BTstack core & embedded run loop */

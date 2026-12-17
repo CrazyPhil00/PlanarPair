@@ -1,7 +1,7 @@
 /**
  * @file    audio_out.h
- * @brief   MAX98357A I2S audio output via STM32L476 SAI2_Block_A + DMA2_Channel3
- *          (48.000 kHz exact, 24-bit PCM in 32-bit Philips I2S slots, BCLK = 3.072 MHz).
+ * @brief   MAX98357A I2S dual-source mixer (Bluetooth + USB-C) & UI chime synth
+ *          via STM32L476 SAI2_Block_A + DMA2_Channel3 (48.000 kHz, 24-bit Philips I2S).
  */
 
 #ifndef AUDIO_OUT_H
@@ -16,75 +16,69 @@ extern "C" {
 
 extern DMA_HandleTypeDef hdma_sai2_a;
 
-#define AUDIO_RING_FRAMES       4096U   /* 85.33 ms at 48 kHz (32 KB RAM) */
-#define AUDIO_TARGET_FRAMES     1024U   /* 21.3 ms target fill for USB async feedback */
-#define AUDIO_BT_TARGET_FRAMES  2560U   /* 53.3 ms target fill for BT jitter cushion */
+#define AUDIO_BT_RING_FRAMES    2048U   /* 42.7 ms at 48 kHz (16 KB) */
+#define AUDIO_USB_RING_FRAMES   2048U   /* 42.7 ms at 48 kHz (16 KB) */
+#define AUDIO_BT_TARGET_FRAMES  1024U   /* 21.3 ms target fill for BT PI drift control */
+#define AUDIO_USB_TARGET_FRAMES  768U   /* 16.0 ms target fill for USB async feedback */
 
 typedef enum {
-    AUDIO_SRC_NONE = 0,
-    AUDIO_SRC_BT   = 1,
-    AUDIO_SRC_USB  = 2
-} AudioSource_t;
+    AUDIO_TONE_NONE = 0,
+    AUDIO_TONE_BT_CONNECT,
+    AUDIO_TONE_BT_DISCONNECT,
+    AUDIO_TONE_USB_CONNECT,
+    AUDIO_TONE_USB_DISCONNECT
+} AudioTone_t;
 
 typedef struct {
     uint8_t  initialized;
-    uint8_t  active_source;     /* AudioSource_t: 1 = Bluetooth, 2 = USB-C */
     uint8_t  amp_enabled;
-    uint8_t  playing;
-    uint8_t  muted;
-    uint16_t volume_q15;        /* Linear volume 0..32768 (32768 = 0 dB) */
-    uint16_t ring_level_frames;
+    uint8_t  bt_active;
+    uint8_t  usb_active;
+    uint8_t  bt_playing;
+    uint8_t  usb_playing;
+    uint8_t  usb_muted;
+    uint8_t  tone_active;
+    uint16_t bt_volume_q15;      /* Linear Q15 0..32768 (16384 = -6 dB) */
+    uint16_t usb_volume_q15;     /* Linear Q15 0..32768 (controlled by USB host) */
+    uint16_t bt_ring_level;
+    uint16_t usb_ring_level;
     uint32_t dma_half_irqs;
     uint32_t dma_full_irqs;
-    uint32_t frames_written;
-    uint32_t underruns;
-    uint32_t overruns;
+    uint32_t bt_frames_written;
+    uint32_t usb_frames_written;
+    uint32_t bt_underruns;
+    uint32_t usb_underruns;
+    uint32_t bt_overruns;
+    uint32_t usb_overruns;
 } AudioOut_Status_t;
 
 extern volatile AudioOut_Status_t g_audio_out;
 
-/**
- * @brief Reconfigure SAI2_Block_A for 48 kHz 24-bit/32-bit-slot Philips I2S Master TX with circular DMA.
- *        Keeps MAX98357A SD_MODE LOW (shutdown) until AudioOut_SetAmpEnable(1) is called.
- */
 HAL_StatusTypeDef AudioOut_Init(void);
 
-/**
- * @brief Enable (1) or shutdown (0) the MAX98357A via PB9 (SD_MODE#).
- */
-void AudioOut_SetAmpEnable(uint8_t enable);
+/* Per-source stream activity (automatically manages MAX98357A SD_MODE) */
+void AudioOut_SetBtActive(uint8_t active);
+void AudioOut_SetUsbActive(uint8_t active);
 
-/**
- * @brief Set mute (0/1) and linear Q15 volume (0..32768, 32768 = 0 dB).
- */
-void AudioOut_SetMute(uint8_t muted);
-void AudioOut_SetVolumeQ15(uint16_t vol_q15);
+/* Independent per-source volume/mute */
+void AudioOut_SetBtVolumeQ15(uint16_t vol_q15);
+void AudioOut_SetUsbVolumeQ15(uint16_t vol_q15);
+void AudioOut_SetUsbMute(uint8_t muted);
 
-/**
- * @brief Push interleaved 48 kHz stereo 16-bit PCM frames [L0, R0, ...] (promoted to 24-bit).
- */
-void AudioOut_WriteFrames(const int16_t *stereo_pcm, uint32_t num_frames);
+/* Push audio into independent BT (16-bit) and USB (24-bit) rings */
+void AudioOut_WriteBtFrames(const int16_t *stereo_pcm, uint32_t num_frames);
+void AudioOut_WriteUsbFrames24(const uint8_t *pcm24_packed, uint32_t num_frames);
 
-/**
- * @brief Push packed 24-bit little-endian stereo frames [L0,L1,L2, R0,R1,R2, ...] (6 bytes/frame).
- */
-void AudioOut_WriteFrames24(const uint8_t *pcm24_packed, uint32_t num_frames);
+/* Ring fill levels (for BT PI resampler & USB explicit async feedback) */
+uint32_t AudioOut_GetBtRingLevel(void);
+uint32_t AudioOut_GetUsbRingLevel(void);
 
-/**
- * @brief Current ring buffer fill level in stereo frames (for USB async feedback).
- */
-uint32_t AudioOut_GetRingLevel(void);
+/* Clear individual source rings */
+void AudioOut_ClearBt(void);
+void AudioOut_ClearUsb(void);
 
-/**
- * @brief Switch active audio source (BT vs USB) and reset ring buffer cleanly.
- */
-void AudioOut_SetSource(AudioSource_t src);
-AudioSource_t AudioOut_GetSource(void);
-
-/**
- * @brief Reset ring buffer (e.g. on stream stop/suspend).
- */
-void AudioOut_Clear(void);
+/* Play a non-blocking soft sine chime (mixed over any active audio) */
+void AudioOut_PlayTone(AudioTone_t tone);
 
 #ifdef __cplusplus
 }

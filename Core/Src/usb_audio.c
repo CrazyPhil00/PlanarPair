@@ -230,16 +230,16 @@ static void apply_uac_volume(int16_t vol_db_x256)
 {
     g_usb_audio.volume_db_x256 = vol_db_x256;
     if (vol_db_x256 >= 0) {
-        AudioOut_SetVolumeQ15(32768U);
+        AudioOut_SetUsbVolumeQ15(32768U);
         return;
     }
     int32_t atten_db = (-vol_db_x256 + 128) / 256;
     if (atten_db <= 0) {
-        AudioOut_SetVolumeQ15(32768U);
+        AudioOut_SetUsbVolumeQ15(32768U);
     } else if (atten_db >= 60) {
-        AudioOut_SetVolumeQ15(0U);
+        AudioOut_SetUsbVolumeQ15(0U);
     } else {
-        AudioOut_SetVolumeQ15(s_db_to_q15[atten_db]);
+        AudioOut_SetUsbVolumeQ15(s_db_to_q15[atten_db]);
     }
 }
 
@@ -286,10 +286,10 @@ static void ep0_stall(PCD_HandleTypeDef *hpcd)
 
 static void update_and_send_feedback(PCD_HandleTypeDef *hpcd)
 {
-    /* Proportional feedback around AUDIO_TARGET_FRAMES (1024):
+    /* Proportional feedback around AUDIO_USB_TARGET_FRAMES (768):
      * If ring < target, ask host for slightly more samples (>48.000/ms).
      * If ring > target, ask host for slightly fewer samples (<48.000/ms). */
-    int32_t err = (int32_t)AUDIO_TARGET_FRAMES - (int32_t)AudioOut_GetRingLevel();
+    int32_t err = (int32_t)AUDIO_USB_TARGET_FRAMES - (int32_t)AudioOut_GetUsbRingLevel();
     int32_t adj = err * 2; /* +/- 1024 frames -> +/- 2048 in 10.14 (+/- 0.125 samples/ms) */
     if (adj > 819)  { adj = 819; }   /* clamp to +/- 0.05 samples/ms (+/- 50 Hz) */
     if (adj < -819) { adj = -819; }
@@ -309,6 +309,7 @@ static void update_and_send_feedback(PCD_HandleTypeDef *hpcd)
 
 void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
 {
+    uint8_t was_configured  = g_usb_audio.configured;
     s_config_val            = 0U;
     s_alt_as                = 0U;
     s_ep0_tx_rem            = 0U;
@@ -319,9 +320,10 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
     g_usb_audio.configured = 0U;
     g_usb_audio.streaming  = 0U;
 
-    if (AudioOut_GetSource() == AUDIO_SRC_USB) {
-        AudioOut_SetAmpEnable(0U);
-        AudioOut_SetSource(AUDIO_SRC_BT);
+    AudioOut_SetUsbActive(0U);
+    AudioOut_ClearUsb();
+    if (was_configured) {
+        AudioOut_PlayTone(AUDIO_TONE_USB_DISCONNECT);
     }
 
     HAL_PCD_EP_Open(hpcd, 0x00U, UAC_EP0_MPS, EP_TYPE_CTRL);
@@ -330,7 +332,8 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
 
 void HAL_PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
 {
-    /* USB host suspended or cable unplugged (3 ms idle) -> fall back to Bluetooth */
+    /* USB host suspended or cable unplugged (3 ms idle) */
+    uint8_t was_configured = g_usb_audio.configured;
     if (g_usb_audio.streaming) {
         HAL_PCD_EP_Close(hpcd, UAC_EP_AUDIO_OUT);
         HAL_PCD_EP_Close(hpcd, UAC_EP_FEEDBACK_IN);
@@ -340,9 +343,10 @@ void HAL_PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
     g_usb_audio.configured = 0U;
     g_usb_audio.streaming  = 0U;
 
-    if (AudioOut_GetSource() == AUDIO_SRC_USB) {
-        AudioOut_SetAmpEnable(0U);
-        AudioOut_SetSource(AUDIO_SRC_BT);
+    AudioOut_SetUsbActive(0U);
+    AudioOut_ClearUsb();
+    if (was_configured) {
+        AudioOut_PlayTone(AUDIO_TONE_USB_DISCONNECT);
     }
 }
 
@@ -400,21 +404,26 @@ void HAL_PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
                 return;
             }
 
-            case USB_REQ_SET_CONFIG:
+            case USB_REQ_SET_CONFIG: {
+                uint8_t was_configured = g_usb_audio.configured;
                 s_config_val = (uint8_t)(wValue & 0xFFU);
                 g_usb_audio.configured = (s_config_val != 0U) ? 1U : 0U;
                 if (g_usb_audio.configured) {
-                    /* USB host enumerated -> switch active audio source to USB-C */
-                    AudioOut_SetSource(AUDIO_SRC_USB);
                     apply_uac_volume(g_usb_audio.volume_db_x256);
-                    AudioOut_SetMute(g_usb_audio.muted);
-                    AudioOut_SetAmpEnable(0U);
-                } else if (AudioOut_GetSource() == AUDIO_SRC_USB) {
-                    AudioOut_SetAmpEnable(0U);
-                    AudioOut_SetSource(AUDIO_SRC_BT);
+                    AudioOut_SetUsbMute(g_usb_audio.muted);
+                    if (!was_configured) {
+                        AudioOut_PlayTone(AUDIO_TONE_USB_CONNECT);
+                    }
+                } else {
+                    AudioOut_SetUsbActive(0U);
+                    AudioOut_ClearUsb();
+                    if (was_configured) {
+                        AudioOut_PlayTone(AUDIO_TONE_USB_DISCONNECT);
+                    }
                 }
                 ep0_send_zlp(hpcd);
                 return;
+            }
 
             case USB_REQ_GET_CONFIG:
                 s_ep0_buf[0] = s_config_val;
@@ -425,17 +434,17 @@ void HAL_PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
                 if ((wIndex & 0xFFU) == 1U) {
                     s_alt_as = (uint8_t)(wValue & 0xFFU);
                     if (s_alt_as == 1U) {
-                        AudioOut_Clear();
+                        AudioOut_ClearUsb();
                         HAL_PCD_EP_Open(hpcd, UAC_EP_AUDIO_OUT, UAC_ISO_OUT_MPS, EP_TYPE_ISOC);
                         HAL_PCD_EP_Open(hpcd, UAC_EP_FEEDBACK_IN, UAC_FEEDBACK_MPS, EP_TYPE_ISOC);
                         HAL_PCD_EP_Receive(hpcd, UAC_EP_AUDIO_OUT, s_iso_out_buf, UAC_ISO_OUT_MPS);
                         update_and_send_feedback(hpcd);
                         g_usb_audio.streaming = 1U;
-                        AudioOut_SetAmpEnable(1U);
+                        AudioOut_SetUsbActive(1U);
                     } else {
                         g_usb_audio.streaming = 0U;
-                        AudioOut_SetAmpEnable(0U);
-                        AudioOut_Clear();
+                        AudioOut_SetUsbActive(0U);
+                        AudioOut_ClearUsb();
                         HAL_PCD_EP_Close(hpcd, UAC_EP_AUDIO_OUT);
                         HAL_PCD_EP_Close(hpcd, UAC_EP_FEEDBACK_IN);
                     }
@@ -522,7 +531,7 @@ void HAL_PCD_DataOutStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
             s_ep0_rx_pending = 0U;
             if (s_ep0_rx_cs == UAC_FU_MUTE_CONTROL) {
                 g_usb_audio.muted = s_ep0_rx_buf[0] ? 1U : 0U;
-                AudioOut_SetMute(g_usb_audio.muted);
+                AudioOut_SetUsbMute(g_usb_audio.muted);
             } else if (s_ep0_rx_cs == UAC_FU_VOLUME_CONTROL) {
                 int16_t vol = (int16_t)((uint16_t)s_ep0_rx_buf[0] | ((uint16_t)s_ep0_rx_buf[1] << 8));
                 apply_uac_volume(vol);
@@ -535,8 +544,8 @@ void HAL_PCD_DataOutStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
         g_usb_audio.iso_bytes_rx += rx_bytes;
 
         uint32_t frames = rx_bytes / 6U; /* 2 channels * 3 bytes/sample (24-bit) */
-        if ((frames > 0U) && (AudioOut_GetSource() == AUDIO_SRC_USB)) {
-            AudioOut_WriteFrames24(s_iso_out_buf, frames);
+        if (frames > 0U) {
+            AudioOut_WriteUsbFrames24(s_iso_out_buf, frames);
         }
 
         if (g_usb_audio.streaming) {
@@ -582,7 +591,6 @@ void USBAudio_Init(void)
 void USBAudio_Run(void)
 {
     USBAudio_Init();
-    AudioOut_SetSource(AUDIO_SRC_USB);
     apply_uac_volume(g_usb_audio.volume_db_x256);
 
     while (1) {
